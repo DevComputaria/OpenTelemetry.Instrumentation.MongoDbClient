@@ -75,22 +75,29 @@ jobs:
       shell: pwsh
       run: >
         dotnet test ${env:PROJECT_NAME}
-        --collect:"Code Coverage"
         --results-directory:TestResults
         --framework ${env:TARGET_FRAMEWORK}
         --configuration Release
         --no-restore
         --no-build
+        --verbosity minimal
+        /p:AltCover=true
+        '/p:AltCoverAssemblyExcludeFilter=^(?!OpenTelemetry[.]Instrumentation[.]MongoDbClient$)'
         -- RunConfiguration.DisableAppDomain=${env:DISABLE_APP_DOMAIN}
 
-    - name: Install coverage tool
+    - name: Verify coverage report
       shell: pwsh
-      env:
-        DOTNET_COVERAGE_VERSION: '18.7.0'
-      run: dotnet tool install -g dotnet-coverage --version ${env:DOTNET_COVERAGE_VERSION}
+      run: |
+        if (!(Test-Path "${env:PROJECT_NAME}/coverage.xml" -PathType Leaf)) {
+          throw "AltCover report not found"
+        }
 
-    - name: Merging test results
-      run: dotnet-coverage merge -f cobertura -o ./TestResults/Cobertura.xml ./TestResults/**/*.coverage
+    - name: Upload AltCover report
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: altcover-${{ matrix.os }}-${{ matrix.version }}
+        path: ${{ inputs.project-name }}/coverage.xml
+        if-no-files-found: error
 
     - name: Upload code coverage ${{ inputs.code-cov-prefix }}-${{ inputs.code-cov-name }}
       uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
@@ -103,7 +110,7 @@ jobs:
         disable_search: true
         disable_telem: true
         env_vars: OS,TFM
-        files: TestResults/Cobertura.xml
+        files: ${{ inputs.project-name }}/coverage.xml
         flags: ${{ inputs.code-cov-prefix }}-${{ inputs.code-cov-name }}
         name: Code Coverage for ${{ inputs.code-cov-prefix }}-${{ inputs.code-cov-name }} on [${{ matrix.os }}.${{ matrix.version }}]
         token: ${{ secrets.CODECOV_TOKEN }}
