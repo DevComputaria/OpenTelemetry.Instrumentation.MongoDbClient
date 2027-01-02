@@ -51,6 +51,7 @@ jobs:
       PROJECT_NAME: ${{ inputs.project-name }}
       PROJECT_BUILD_COMMANDS: ${{ inputs.project-build-commands }}
       TARGET_FRAMEWORK: ${{ matrix.version }}
+      MONGODB_TEST_CONNECTION_STRING: ${{ matrix.os == 'ubuntu-24.04' && 'mongodb://127.0.0.1:27017' || '' }}
 
     steps:
     - name: Checkout code
@@ -71,26 +72,53 @@ jobs:
       shell: pwsh
       run: dotnet build ${env:PROJECT_NAME} --configuration Release --no-restore ${env:PROJECT_BUILD_COMMANDS}
 
+    - name: Start MongoDB for integration tests
+      if: ${{ matrix.os == 'ubuntu-24.04' }}
+      shell: bash
+      run: |
+        docker run --rm -d --name mongodb-integration -p 127.0.0.1:27017:27017 \
+          mongo:7.0@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
+        for i in {1..30}; do
+          if docker exec mongodb-integration mongosh --quiet --eval 'quit(db.adminCommand({ ping: 1 }).ok === 1 ? 0 : 1)' > /dev/null 2>&1; then
+            exit 0
+          fi
+          sleep 2
+        done
+        docker logs mongodb-integration
+        exit 1
+
     - name: dotnet test ${{ inputs.project-name }}
       shell: pwsh
       run: >
         dotnet test ${env:PROJECT_NAME}
-        --collect:"Code Coverage"
         --results-directory:TestResults
         --framework ${env:TARGET_FRAMEWORK}
         --configuration Release
         --no-restore
         --no-build
+        --verbosity minimal
+        /p:AltCover=true
+        '/p:AltCoverAssemblyExcludeFilter=^(?!OpenTelemetry[.]Instrumentation[.]MongoDbClient$)'
         -- RunConfiguration.DisableAppDomain=${env:DISABLE_APP_DOMAIN}
 
-    - name: Install coverage tool
-      shell: pwsh
-      env:
-        DOTNET_COVERAGE_VERSION: '18.7.0'
-      run: dotnet tool install -g dotnet-coverage --version ${env:DOTNET_COVERAGE_VERSION}
+    - name: Stop MongoDB
+      if: ${{ always() && matrix.os == 'ubuntu-24.04' }}
+      shell: bash
+      run: docker rm -f mongodb-integration || true
 
-    - name: Merging test results
-      run: dotnet-coverage merge -f cobertura -o ./TestResults/Cobertura.xml ./TestResults/**/*.coverage
+    - name: Verify coverage report
+      shell: pwsh
+      run: |
+        if (!(Test-Path "${env:PROJECT_NAME}/coverage.xml" -PathType Leaf)) {
+          throw "AltCover report not found"
+        }
+
+    - name: Upload AltCover report
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: altcover-${{ matrix.os }}-${{ matrix.version }}
+        path: ${{ inputs.project-name }}/coverage.xml
+        if-no-files-found: error
 
     - name: Upload code coverage ${{ inputs.code-cov-prefix }}-${{ inputs.code-cov-name }}
       uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
@@ -103,7 +131,7 @@ jobs:
         disable_search: true
         disable_telem: true
         env_vars: OS,TFM
-        files: TestResults/Cobertura.xml
+        files: ${{ inputs.project-name }}/coverage.xml
         flags: ${{ inputs.code-cov-prefix }}-${{ inputs.code-cov-name }}
         name: Code Coverage for ${{ inputs.code-cov-prefix }}-${{ inputs.code-cov-name }} on [${{ matrix.os }}.${{ matrix.version }}]
         token: ${{ secrets.CODECOV_TOKEN }}

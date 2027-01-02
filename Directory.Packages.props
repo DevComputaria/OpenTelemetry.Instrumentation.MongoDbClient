@@ -3,6 +3,7 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
+    <PackageVersion Include="altcover" Version="9.1.2" />
     <PackageVersion Include="MongoDB.Driver.Core" Version="2.19.0" />
     <PackageVersion Include="MongoDB.Driver" Version="2.20.0" />
     <PackageVersion Include="OpenTelemetry" Version="1.7.0" />

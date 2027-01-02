@@ -197,6 +197,20 @@ This instrumentation package has been tested with the following MongoDB driver v
 
 *Limited support means basic functionality works but some advanced features may not be available.
 
+### Test coverage
+
+The CI runs the .NET tests with AltCover and uploads an OpenCover report for each OS and framework, as well as sending it to Codecov. The report covers the instrumentation assembly, not the test or dependency assemblies.
+
+To reproduce the coverage run locally:
+
+```shell
+dotnet test test/OpenTelemetry.Instrumentation.MongoDbClient.Tests --configuration Release /p:AltCover=true '/p:AltCoverAssemblyExcludeFilter=^(?!OpenTelemetry[.]Instrumentation[.]MongoDbClient$)'
+```
+
+The integration test sends real commands to MongoDB and checks driver events, spans, and duration metrics for successful and failed operations. To run it locally, start MongoDB and set `MONGODB_TEST_CONNECTION_STRING` to its connection string before running the tests. Without this variable, the integration test is reported as skipped. CI runs it against MongoDB on Linux; the Windows job runs the tests without MongoDB.
+
+AltCover reports statement and branch coverage; these metrics do not establish MC/DC. No coverage threshold is currently enforced.
+
 ### Contributing
 
 Contributions are welcome! Please follow these steps to contribute:
