@@ -44,6 +44,23 @@ var tracerProvider = Sdk.CreateTracerProviderBuilder()
     .Build();
 ```
 
+Configure each `MongoClientSettings` once, before creating the client. The instrumentation then
+creates and ends spans automatically for MongoDB commands; no manual tracing is needed around each
+operation. The MongoDB .NET driver's event subscription is configured per client, so registering the
+provider alone does not instrument clients.
+
+```csharp
+using MongoDB.Driver;
+using OpenTelemetry.Instrumentation.MongoDbClient;
+
+var settings = MongoClientSettings.FromConnectionString("mongodb://localhost:27017");
+MongoDbInstrumentation.ConfigureClientSettings(settings);
+var client = new MongoClient(settings);
+```
+
+The options configured on the tracer provider (filter, enrichment, exception recording and command
+text capture) apply to these clients.
+
 #### Metrics Configuration
 
 Configure the meter provider to collect MongoDB client metrics:
@@ -90,7 +107,7 @@ Add custom attributes to your MongoDB operation spans:
 ```csharp
 .AddMongoDbClientInstrumentation(options =>
 {
-    options.Enrich = (activity, command, database, collection) =>
+    options.EnrichActivity = (activity, command, database, collection) =>
     {
         // Add custom attributes
         activity.SetTag("tenant.id", GetCurrentTenantId());
@@ -116,9 +133,6 @@ Configure whether and how exceptions are recorded:
 {
     // Enable capturing of exceptions as span events
     options.RecordException = true;
-    
-    // Optionally configure exception handling
-    options.SetExceptionAsErrorStatus = true;
 })
 ```
 
@@ -133,6 +147,7 @@ using OpenTelemetry;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using OpenTelemetry.Metrics;
+using OpenTelemetry.Instrumentation.MongoDbClient;
 
 // Create shared resource
 var resource = ResourceBuilder.CreateDefault()
@@ -148,12 +163,11 @@ var tracerProvider = Sdk.CreateTracerProviderBuilder()
     .AddMongoDbClientInstrumentation(options =>
     {
         options.RecordException = true;
-        options.SetExceptionAsErrorStatus = true;
         
         options.Filter = (command, database, collection) => 
             collection != "sensitive_data";
             
-        options.Enrich = (activity, command, database, collection) =>
+        options.EnrichActivity = (activity, command, database, collection) =>
         {
             activity.SetTag("db.operation.priority", 
                 command == "find" ? "high" : "normal");
@@ -170,20 +184,19 @@ var meterProvider = Sdk.CreateMeterProviderBuilder()
     .Build();
 
 // Your application code that uses MongoDB
-using (var client = new MongoClient("mongodb://localhost:27017"))
-{
-    // Operations will be automatically instrumented
-    var database = client.GetDatabase("mydb");
-    var collection = database.GetCollection<BsonDocument>("mycollection");
-    var result = collection.Find(FilterDefinition<BsonDocument>.Empty).ToList();
-}
+var settings = MongoClientSettings.FromConnectionString("mongodb://localhost:27017");
+MongoDbInstrumentation.ConfigureClientSettings(settings);
+var client = new MongoClient(settings);
+var database = client.GetDatabase("mydb");
+var collection = database.GetCollection<BsonDocument>("mycollection");
+var result = collection.Find(FilterDefinition<BsonDocument>.Empty).ToList();
 
 // Clean up providers when done
 tracerProvider.Dispose();
 meterProvider.Dispose();
 ```
 
-2. Use the MongoDB client as usual. The instrumentation will automatically create spans for database operations.
+Use the configured MongoDB client as usual; spans are created for its database operations.
 
 ### Compatibility
 
@@ -207,9 +220,21 @@ To reproduce the coverage run locally:
 dotnet test test/OpenTelemetry.Instrumentation.MongoDbClient.Tests --configuration Release /p:AltCover=true '/p:AltCoverAssemblyExcludeFilter=^(?!OpenTelemetry[.]Instrumentation[.]MongoDbClient$)'
 ```
 
-The integration test sends real commands to MongoDB and checks driver events, spans, and duration metrics for successful and failed operations. To run it locally, start MongoDB and set `MONGODB_TEST_CONNECTION_STRING` to its connection string before running the tests. Without this variable, the integration test is reported as skipped. CI runs it against MongoDB on Linux; the Windows job runs the tests without MongoDB.
+Tests use xUnit, Moq and FsCheck (property-based tests). The integration tests send real commands to MongoDB and check driver events, spans, and duration metrics for successful and failed operations. [Testcontainers](https://dotnet.testcontainers.org/) starts MongoDB automatically when Docker with Linux containers is available; set `MONGODB_TEST_CONNECTION_STRING` to use an existing server instead. With neither, these tests are reported as skipped, except in Linux CI, where they fail. The Windows CI job skips them.
 
 AltCover reports statement and branch coverage; these metrics do not establish MC/DC. No coverage threshold is currently enforced.
+
+### Mutation testing
+
+[Stryker.NET](https://stryker-mutator.io/docs/stryker-net/introduction/) is pinned in the local tool manifest. It is run on demand, not in CI:
+
+```shell
+dotnet tool restore
+cd test/OpenTelemetry.Instrumentation.MongoDbClient.Tests
+dotnet tool run dotnet-stryker
+```
+
+Integration tests are included when Docker is available. Reports are written to `StrykerOutput/`. Stryker leaves files in `bin/` that make a later AltCover run fail; delete the test project's `bin/` and `obj/` first.
 
 ### Contributing
 

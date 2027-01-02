@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Net;
 using MongoDB.Driver.Core.Events;
 
 namespace OpenTelemetry.Instrumentation.MongoDbClient.Implementation
@@ -21,9 +22,11 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.Implementation
             MongoDbClientDiagnosticListener.OnCommandFailedMetrics += OnCommandFailed;
         }
 
-        private static void RecordDuration(double durationSeconds, string commandName, string serverAddress, string? statusCode, string? errorType)
+        private static void RecordDuration(double durationSeconds, string commandName, EndPoint? endPoint, string? statusCode, string? errorType)
         {
             var tags = new TagList();
+            var (host, serverPort) = EndPointHelper.Split(endPoint);
+            var serverAddress = host ?? "unknown";
 
             var emitNew = DatabaseSemanticConventionHelper.ShouldEmitNewAttributes();
             var emitOld = DatabaseSemanticConventionHelper.ShouldEmitOldAttributes();
@@ -33,6 +36,8 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.Implementation
                 tags.Add(SemanticConventions.AttributeDbSystemName, "mongodb");
                 tags.Add(SemanticConventions.AttributeDbOperationName, commandName);
                 tags.Add(SemanticConventions.AttributeServerAddress, serverAddress);
+                if (serverPort != null)
+                    tags.Add(SemanticConventions.AttributeServerPort, serverPort.Value);
 
                 if (statusCode != null)
                     tags.Add(SemanticConventions.AttributeDbResponseStatusCode, statusCode);
@@ -44,7 +49,7 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.Implementation
             {
                 tags.Add(SemanticConventions.AttributeDbSystem, "mongodb");
                 tags.Add(SemanticConventions.AttributeDbOperation, commandName);
-                tags.Add(SemanticConventions.AttributeNetPeerName, serverAddress);
+                tags.Add(SemanticConventions.AttributeNetPeerName, endPoint?.ToString() ?? "unknown");
             }
 
             DbClientOperationDuration.Record(durationSeconds, tags);
@@ -55,7 +60,7 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.Implementation
             RecordDuration(
                 durationSeconds: durationSeconds,
                 commandName: @event.CommandName,
-                serverAddress: @event.ConnectionId?.ServerId?.EndPoint?.ToString() ?? "unknown",
+                endPoint: @event.ConnectionId?.ServerId?.EndPoint,
                 statusCode: "OK",
                 errorType: null);
         }
@@ -65,7 +70,7 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.Implementation
             RecordDuration(
                 durationSeconds: durationSeconds,
                 commandName: @event.CommandName,
-                serverAddress: @event.ConnectionId?.ServerId?.EndPoint?.ToString() ?? "unknown",
+                endPoint: @event.ConnectionId?.ServerId?.EndPoint,
                 statusCode: @event.Failure?.GetType()?.Name ?? "ERROR",
                 errorType: @event.Failure?.GetType()?.FullName ?? "_OTHER");
         }
