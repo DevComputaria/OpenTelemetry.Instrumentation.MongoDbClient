@@ -71,6 +71,11 @@ jobs:
       shell: pwsh
       run: dotnet build ${env:PROJECT_NAME} --configuration Release --no-restore ${env:PROJECT_BUILD_COMMANDS}
 
+    - name: Verify Linux Docker is available
+      if: runner.os == 'Linux'
+      shell: bash
+      run: docker info
+
     - name: dotnet test ${{ inputs.project-name }}
       shell: pwsh
       run: >
@@ -81,9 +86,29 @@ jobs:
         --no-restore
         --no-build
         --verbosity minimal
+        --logger 'trx;LogFileName=integration.trx'
         /p:AltCover=true
         '/p:AltCoverAssemblyExcludeFilter=^(?!OpenTelemetry[.]Instrumentation[.]MongoDbClient$)'
         -- RunConfiguration.DisableAppDomain=${env:DISABLE_APP_DOMAIN}
+
+    - name: Verify MongoDB integration tests ran
+      if: runner.os == 'Linux'
+      shell: pwsh
+      run: |
+        [xml] $report = Get-Content './TestResults/integration.trx'
+        $results = $report.SelectNodes("//*[local-name()='UnitTestResult']")
+        $requiredTests = @(
+          'ConfigureClientSettings_AppliesProviderOptions',
+          'ConfiguredClient_ExportsCommandSpansWithoutManualTracing',
+          'RealEvents_HonorFilterEnrichmentAndExceptionRecording',
+          'RealCommands_CreateAndStopActivities_AndRecordDurations'
+        )
+        foreach ($name in $requiredTests) {
+          $matches = @($results | Where-Object { $_.testName.EndsWith(".$name") })
+          if ($matches.Count -ne 1 -or $matches[0].outcome -ne 'Passed') {
+            throw "Required MongoDB integration test did not pass: $name"
+          }
+        }
 
     - name: Verify coverage report
       shell: pwsh

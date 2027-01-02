@@ -11,7 +11,13 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient
         private static readonly object LockObj = new();
         private int refCount;
 
-        internal static MongoDbClientTraceInstrumentationOptions TracingOptions { get; set; } = new();
+        private static volatile MongoDbClientTraceInstrumentationOptions tracingOptions = new();
+
+        internal static MongoDbClientTraceInstrumentationOptions TracingOptions
+        {
+            get => tracingOptions;
+            set => tracingOptions = value;
+        }
 
         private MongoDbClientInstrumentation()
         {
@@ -20,28 +26,30 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient
 
         public static MongoDbClientInstrumentation GetInstance()
         {
-            if (instance == null)
+            lock (LockObj)
             {
-                lock (LockObj)
-                {
-                    instance ??= new MongoDbClientInstrumentation();
-                }
+                return instance ??= new MongoDbClientInstrumentation();
             }
-            return instance;
         }
 
-        public static IDisposable AddTracingHandle()
+        public static IDisposable AddTracingHandle(MongoDbClientTraceInstrumentationOptions? options = null)
         {
-            var instrumentation = GetInstance();
-            Interlocked.Increment(ref instrumentation.refCount);
-            return new ReferenceCountedDisposable(instrumentation);
+            lock (LockObj)
+            {
+                if (options != null)
+                    TracingOptions = options;
+
+                var instrumentation = instance ??= new MongoDbClientInstrumentation();
+                instrumentation.refCount++;
+                return new ReferenceCountedDisposable(instrumentation);
+            }
         }
 
         public void Dispose()
         {
             lock (LockObj)
             {
-                if (Interlocked.Decrement(ref refCount) <= 0 && instance != null)
+                if (--refCount == 0 && ReferenceEquals(instance, this))
                 {
                     Log.Information("Disposing MongoDbClient instrumentation.");
                     instance = null;
@@ -53,7 +61,7 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient
         private sealed class ReferenceCountedDisposable : IDisposable
         {
             private readonly MongoDbClientInstrumentation instrumentation;
-            private bool isDisposed;
+            private int isDisposed;
 
             public ReferenceCountedDisposable(MongoDbClientInstrumentation instrumentation)
             {
@@ -62,10 +70,9 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient
 
             public void Dispose()
             {
-                if (!isDisposed)
+                if (Interlocked.Exchange(ref isDisposed, 1) == 0)
                 {
                     instrumentation.Dispose();
-                    isDisposed = true;
                 }
             }
         }

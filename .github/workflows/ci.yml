@@ -74,6 +74,34 @@ jobs:
       tfm-list: '[ "net8.0" ]'
     secrets: inherit
 
+  coyote:
+    name: Coyote concurrency tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Setup .NET 8
+      uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      with:
+        dotnet-version: '8.0.x'
+    - name: Restore Coyote tool
+      run: dotnet tool restore --tool-manifest dotnet-tools.json
+    - name: Build concurrency tests
+      run: dotnet build test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests -c Release
+    - name: Rewrite test and instrumentation assemblies
+      shell: bash
+      run: |
+        output=test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests/bin/Release/net8.0
+        coyote="${NUGET_PACKAGES:-$HOME/.nuget/packages}/microsoft.coyote.cli/1.8.0/tools/net8.0/any/coyote.dll"
+        dotnet "$coyote" rewrite "$output/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests.dll"
+        dotnet "$coyote" rewrite "$output/OpenTelemetry.Instrumentation.MongoDbClient.dll"
+        dotnet "$coyote" rewrite "$output/MongoDbClientSample.dll"
+    - name: Run concurrency tests
+      run: dotnet test test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests -c Release --no-build --no-restore
+
   validate-packages:
     needs: detect-changes
     if: |
