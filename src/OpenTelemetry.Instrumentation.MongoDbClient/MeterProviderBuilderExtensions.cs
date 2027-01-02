@@ -24,7 +24,7 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient
             builder.AddInstrumentation(sp =>
             {
                 var options = sp.GetRequiredService<IOptionsMonitor<MongoDbClientMetricsInstrumentationOptions>>().CurrentValue;
-                return new MongoDbClientMetricsInstrumentation();
+                return new MongoDbClientMetricsInstrumentation(options);
             });
 
             builder.AddMeter("OpenTelemetry.Instrumentation.MongoDbClient");

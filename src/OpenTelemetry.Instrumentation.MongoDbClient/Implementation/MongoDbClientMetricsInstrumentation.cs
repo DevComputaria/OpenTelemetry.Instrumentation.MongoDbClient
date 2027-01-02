@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Net;
+using System.Threading;
 using MongoDB.Driver.Core.Events;
 
 namespace OpenTelemetry.Instrumentation.MongoDbClient.Implementation
@@ -14,10 +15,12 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.Implementation
             unit: "s",
             description: "Duration of database client operations.");
 
-        private bool disposed;
+        private readonly MongoDbClientMetricsInstrumentationOptions options;
+        private int disposed;
 
-        public MongoDbClientMetricsInstrumentation()
+        public MongoDbClientMetricsInstrumentation(MongoDbClientMetricsInstrumentationOptions? options = null)
         {
+            this.options = options ?? new MongoDbClientMetricsInstrumentationOptions();
             MongoDbClientDiagnosticListener.OnCommandSucceededMetrics += OnCommandSucceeded;
             MongoDbClientDiagnosticListener.OnCommandFailedMetrics += OnCommandFailed;
         }
@@ -55,32 +58,50 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.Implementation
             DbClientOperationDuration.Record(durationSeconds, tags);
         }
 
-        private static void OnCommandSucceeded(CommandSucceededEvent @event, double durationSeconds)
+        private void OnCommandSucceeded(CommandSucceededEvent @event, string database, string collection)
         {
+            if (!ShouldRecord(@event.CommandName, database, collection))
+                return;
+
             RecordDuration(
-                durationSeconds: durationSeconds,
+                durationSeconds: @event.Duration.TotalSeconds,
                 commandName: @event.CommandName,
                 endPoint: @event.ConnectionId?.ServerId?.EndPoint,
                 statusCode: "OK",
                 errorType: null);
         }
 
-        private static void OnCommandFailed(CommandFailedEvent @event, double durationSeconds)
+        private void OnCommandFailed(CommandFailedEvent @event, string database, string collection)
         {
+            if (!ShouldRecord(@event.CommandName, database, collection))
+                return;
+
             RecordDuration(
-                durationSeconds: durationSeconds,
+                durationSeconds: @event.Duration.TotalSeconds,
                 commandName: @event.CommandName,
                 endPoint: @event.ConnectionId?.ServerId?.EndPoint,
                 statusCode: @event.Failure?.GetType()?.Name ?? "ERROR",
                 errorType: @event.Failure?.GetType()?.FullName ?? "_OTHER");
         }
 
+        private bool ShouldRecord(string command, string database, string collection)
+        {
+            try
+            {
+                return options.Filter == null || options.Filter(command, database, collection);
+            }
+            catch (Exception ex)
+            {
+                MongoDbClientInstrumentationEventSource.Log.MongoInstrumentationException(ex.ToString());
+                return false;
+            }
+        }
+
         public void Dispose()
         {
-            if (disposed) return;
+            if (Interlocked.Exchange(ref disposed, 1) != 0) return;
             MongoDbClientDiagnosticListener.OnCommandSucceededMetrics -= OnCommandSucceeded;
             MongoDbClientDiagnosticListener.OnCommandFailedMetrics -= OnCommandFailed;
-            disposed = true;
         }
     }
 }

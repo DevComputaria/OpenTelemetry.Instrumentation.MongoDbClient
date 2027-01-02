@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Linq;
 using System.Net;
 using System.Threading;
@@ -62,6 +63,33 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests
                 Specification.Assert(activities.Count == 1, "Only one terminal event may stop the span.");
                 var status = activities.Single().Status;
                 Specification.Assert(status == ActivityStatusCode.Ok || status == ActivityStatusCode.Error, "The span must have a terminal status.");
+            });
+        }
+
+        [Fact]
+        public void ConcurrentTerminalEvents_RecordOnlyOneMetric()
+        {
+            RunCoyote(async () =>
+            {
+                var count = 0;
+                using var meterListener = new MeterListener();
+                meterListener.InstrumentPublished = (instrument, listener) =>
+                {
+                    if (instrument.Meter.Name == "OpenTelemetry.Instrumentation.MongoDbClient"
+                        && instrument.Name == "db.client.operation.duration")
+                        listener.EnableMeasurementEvents(instrument);
+                };
+                meterListener.SetMeasurementEventCallback<double>((_, _, _, _) => Interlocked.Increment(ref count));
+                meterListener.Start();
+                using var metrics = new MongoDbClientMetricsInstrumentation();
+                using var listener = new MongoDbClientDiagnosticListener(new());
+                listener.OnCommandStarted(Started(1));
+
+                await Task.WhenAll(
+                    Task.Run(() => listener.OnCommandSucceeded(Succeeded(1))),
+                    Task.Run(() => listener.OnCommandFailed(Failed(1))));
+
+                Specification.Assert(count == 1, "Only one terminal event may record a metric.");
             });
         }
 

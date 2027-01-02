@@ -6,7 +6,9 @@ using System.Linq;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using MongoDB.Driver.Core.Events;
+using Moq;
 using OpenTelemetry.Metrics;
+using OpenTelemetry.Trace;
 using Xunit;
 
 namespace OpenTelemetry.Instrumentation.MongoDbClient.Tests
@@ -17,6 +19,12 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.Tests
         private readonly MongoDbFixture mongo;
 
         public MongoDbCommandIntegrationTests(MongoDbFixture mongo) => this.mongo = mongo;
+
+        [MongoDbFact]
+        public void RealCommands_RecordFilteredMetricsWithoutTracing() => AssertIndependentMetrics(false);
+
+        [MongoDbFact]
+        public void RealCommands_RecordFilteredMetricsWithUnsampledTracing() => AssertIndependentMetrics(true);
 
         [MongoDbFact]
         public void RealCommands_CreateAndStopActivities_AndRecordDurations()
@@ -43,6 +51,7 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.Tests
                 {
                     listener.EnableMeasurementEvents(instrument);
                 }
+
             };
             meterListener.SetMeasurementEventCallback<double>((_, value, _, _) => durations.Add(value));
             meterListener.Start();
@@ -105,6 +114,80 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.Tests
                 Assert.Equal(failedEnd.Duration.TotalMilliseconds, failedActivity.GetTagItem("mongodb.request_duration_ms"));
                 Assert.Equal(failedEnd.Duration.TotalSeconds, Assert.Single(durations));
                 Assert.False(failedActivity.Events.Any());
+            }
+            finally
+            {
+                client.DropDatabase(databaseName);
+            }
+        }
+
+        private void AssertIndependentMetrics(bool useUnsampledTracing)
+        {
+            var durations = new List<double>();
+            var succeeded = new List<CommandSucceededEvent>();
+            var failed = new List<CommandFailedEvent>();
+            var filterCalls = new List<(string Command, string Database, string Collection)>();
+            var processor = new Mock<BaseProcessor<Activity>> { CallBase = true };
+            using var tracerProvider = useUnsampledTracing
+                ? Sdk.CreateTracerProviderBuilder()
+                    .SetSampler(new AlwaysOffSampler())
+                    .AddMongoDbClientInstrumentation()
+                    .AddProcessor(processor.Object)
+                    .Build()
+                : null;
+            using var meterListener = new MeterListener();
+            meterListener.InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Meter.Name == "OpenTelemetry.Instrumentation.MongoDbClient"
+                    && instrument.Name == "db.client.operation.duration")
+                    listener.EnableMeasurementEvents(instrument);
+            };
+            meterListener.SetMeasurementEventCallback<double>((_, value, _, _) => durations.Add(value));
+            meterListener.Start();
+            var databaseName = "otel_metrics_" + Guid.NewGuid().ToString("N");
+            using var meterProvider = Sdk.CreateMeterProviderBuilder()
+                .AddMongoDbClientInstrumentation(options => options.Filter = (command, database, collection) =>
+                {
+                    filterCalls.Add((command, database, collection));
+                    return command == "find" && database == databaseName && collection == "items";
+                })
+                .Build();
+
+            var settings = MongoClientSettings.FromConnectionString(mongo.ConnectionString);
+            settings.ApplicationName = Guid.NewGuid().ToString("N");
+            settings.ServerSelectionTimeout = TimeSpan.FromSeconds(10);
+            settings.ClusterConfigurator = builder =>
+            {
+                builder.Subscribe<CommandSucceededEvent>(succeeded.Add);
+                builder.Subscribe<CommandFailedEvent>(failed.Add);
+            };
+            MongoDbInstrumentation.ConfigureClientSettings(settings);
+            var client = new MongoClient(settings);
+            var database = client.GetDatabase(databaseName);
+            try
+            {
+                database.GetCollection<BsonDocument>("items").InsertOne(new BsonDocument("value", 1));
+                database.RunCommand<BsonDocument>(new BsonDocument
+                {
+                    { "find", "items" },
+                    { "filter", new BsonDocument("value", 1) },
+                });
+                Assert.Throws<MongoCommandException>(() => database.RunCommand<BsonDocument>(new BsonDocument
+                {
+                    { "find", "items" },
+                    { "filter", new BsonDocument("$invalid_operator", 1) },
+                }));
+
+                Assert.Contains(("insert", databaseName, "items"), filterCalls);
+                Assert.Equal(2, filterCalls.Count(call => call == ("find", databaseName, "items")));
+                Assert.Equal(
+                    new[]
+                    {
+                        Assert.Single(succeeded, e => e.CommandName == "find").Duration.TotalSeconds,
+                        Assert.Single(failed, e => e.CommandName == "find").Duration.TotalSeconds,
+                    },
+                    durations);
+                processor.Verify(p => p.OnEnd(It.IsAny<Activity>()), Times.Never);
             }
             finally
             {

@@ -17,6 +17,7 @@ public class MongoDbClientMetricsInstrumentationOptions
     /// <para>string: the command name.</para>
     /// <para>string: the database name.</para>
     /// <para>string: the collection name.</para>
+    /// <para>Filter exceptions are logged and suppress the measurement without affecting tracing.</para>
     /// </remarks>
     public Func<string, string, string, bool>? Filter { get; set; }
 }
