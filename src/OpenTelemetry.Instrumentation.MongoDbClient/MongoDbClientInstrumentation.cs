@@ -9,15 +9,12 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient
         private static readonly MongoDbClientInstrumentationEventSource Log = MongoDbClientInstrumentationEventSource.Log;
         private static MongoDbClientInstrumentation? instance;
         private static readonly object LockObj = new();
-        private readonly MongoDbClientDiagnosticListener diagnosticListener;
         private int refCount;
 
         internal static MongoDbClientTraceInstrumentationOptions TracingOptions { get; set; } = new();
 
         private MongoDbClientInstrumentation()
         {
-            diagnosticListener = new MongoDbClientDiagnosticListener(TracingOptions);
-            diagnosticListener.Subscribe();
             Log.Information("MongoDbClient instrumentation initialized successfully.");
         }
 
@@ -47,7 +44,6 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient
                 if (Interlocked.Decrement(ref refCount) <= 0 && instance != null)
                 {
                     Log.Information("Disposing MongoDbClient instrumentation.");
-                    diagnosticListener?.Dispose();
                     instance = null;
                     TracingOptions = new();
                 }

@@ -1,0 +1,8 @@
+{
+  "stryker-config": {
+    "project": "OpenTelemetry.Instrumentation.MongoDbClient.csproj",
+    "target-framework": "net8.0",
+    "configuration": "Release",
+    "reporters": [ "html", "json", "cleartext" ]
+  }
+}

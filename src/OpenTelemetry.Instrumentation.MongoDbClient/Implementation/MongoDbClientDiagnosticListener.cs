@@ -1,10 +1,7 @@
 using System;
-using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Reflection;
-using System.Threading;
 using MongoDB.Driver.Core.Configuration;
 using MongoDB.Driver.Core.Events;
 using OpenTelemetry.Trace;
@@ -13,10 +10,8 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.Implementation;
 
 internal class MongoDbClientDiagnosticListener : IDisposable
 {
-    private readonly MongoDbClientTraceInstrumentationOptions _options;
-    private readonly ConcurrentDictionary<int, Activity> _activeActivities = new();
-    private IEventSubscriber? _eventSubscriber;
-    private IDisposable? _globalHandle;
+    private readonly Func<MongoDbClientTraceInstrumentationOptions> _optionsAccessor;
+    private readonly ConcurrentDictionary<int, (Activity Activity, MongoDbClientTraceInstrumentationOptions Options)> _activeActivities = new();
     private static readonly ActivitySource ActivitySource = new("OpenTelemetry.Instrumentation.MongoDbClient");
     private const string MongoDbSystemName = "mongodb";
 
@@ -25,20 +20,15 @@ internal class MongoDbClientDiagnosticListener : IDisposable
 
     public MongoDbClientDiagnosticListener(MongoDbClientTraceInstrumentationOptions options)
     {
-        _options = options ?? throw new ArgumentNullException(nameof(options));
+        if (options == null)
+            throw new ArgumentNullException(nameof(options));
+
+        _optionsAccessor = () => options;
     }
 
-    public void Subscribe()
+    private MongoDbClientDiagnosticListener(Func<MongoDbClientTraceInstrumentationOptions> optionsAccessor)
     {
-        var capturer = new Capturer();
-        capturer.CommandStarted += OnCommandStarted;
-        capturer.CommandSucceeded += OnCommandSucceeded;
-        capturer.CommandFailed += OnCommandFailed;
-        _eventSubscriber = capturer;
-
-        _globalHandle = TryRegisterGlobal(capturer);
-
-        MongoDbClientInstrumentationEventSource.Log.MongoDbDiagnosticListenerSubscribed();
+        _optionsAccessor = optionsAccessor;
     }
 
     public static void ConfigureMongoClientSettings(object settings)
@@ -46,77 +36,36 @@ internal class MongoDbClientDiagnosticListener : IDisposable
         try
         {
             var settingsType = settings.GetType();
-            var clusterConfigProp = settingsType.GetProperty("ClusterConfigurator");
+            var clusterConfigProp = settingsType.GetProperty("ClusterConfigurator")
+                ?? throw new ArgumentException("The settings must expose a ClusterConfigurator property.", nameof(settings));
+            if (clusterConfigProp.PropertyType != typeof(Action<ClusterBuilder>) || !clusterConfigProp.CanRead || !clusterConfigProp.CanWrite)
+                throw new ArgumentException("The ClusterConfigurator property must be a readable and writable Action<ClusterBuilder>.", nameof(settings));
 
             var capturer = new Capturer();
-            var listener = new MongoDbClientDiagnosticListener(new MongoDbClientTraceInstrumentationOptions());
+            // Resolved per event, so the provider may be built before or after the client is configured.
+            var listener = new MongoDbClientDiagnosticListener(() => MongoDbClientInstrumentation.TracingOptions);
             capturer.CommandStarted += listener.OnCommandStarted;
             capturer.CommandSucceeded += listener.OnCommandSucceeded;
             capturer.CommandFailed += listener.OnCommandFailed;
 
-            var existing = clusterConfigProp?.GetValue(settings) as Delegate;
+            var existing = (Action<ClusterBuilder>?)clusterConfigProp.GetValue(settings);
             Action<ClusterBuilder> configurator = builder =>
             {
-                existing?.DynamicInvoke(builder);
+                existing?.Invoke(builder);
                 builder.Subscribe(capturer);
             };
 
-            clusterConfigProp?.SetValue(settings, configurator);
+            clusterConfigProp.SetValue(settings, configurator);
+            MongoDbClientInstrumentationEventSource.Log.MongoDbDiagnosticListenerSubscribed();
         }
         catch (Exception ex)
         {
             MongoDbClientInstrumentationEventSource.Log.MongoDbDiagnosticListenerSubscribeError(ex);
+            throw;
         }
     }
 
-    private static IDisposable? TryRegisterGlobal(Capturer capturer)
-    {
-        try
-        {
-            var settingsType = Type.GetType("MongoDB.Driver.MongoClientSettings, MongoDB.Driver");
-            if (settingsType != null)
-            {
-                var defaultsField = settingsType.GetField("__defaults", BindingFlags.Static | BindingFlags.NonPublic);
-                if (defaultsField?.GetValue(null) is object defaults)
-                {
-                    var clusterConfigProp = settingsType.GetProperty("ClusterConfigurator");
-                    if (clusterConfigProp != null)
-                    {
-                        var existing = clusterConfigProp.GetValue(defaults) as Delegate;
-                        clusterConfigProp.SetValue(defaults, (Action<ClusterBuilder>)(builder =>
-                        {
-                            existing?.DynamicInvoke(builder);
-                            builder.Subscribe(capturer);
-                        }));
-
-                        MongoDbClientInstrumentationEventSource.Log.Information("Global MongoDB event capturer registered.");
-                        return new GlobalSubscriptionHandle();
-                    }
-                }
-            }
-
-            var clusterBuilderType = typeof(ClusterBuilder);
-            var subscribersField = clusterBuilderType.GetField("_subscribers", BindingFlags.Static | BindingFlags.NonPublic)
-                                ?? clusterBuilderType.GetField("_eventSubscribers", BindingFlags.Static | BindingFlags.NonPublic);
-
-            if (subscribersField?.GetValue(null) is IList subscribers)
-            {
-                subscribers.Add(capturer);
-                MongoDbClientInstrumentationEventSource.Log.Information("Global MongoDB event capturer registered via ClusterBuilder.");
-                return new GlobalSubscriptionHandle();
-            }
-
-            MongoDbClientInstrumentationEventSource.Log.Information("Global registration unavailable. Instrumentation may require explicit MongoClientSettings configuration.");
-        }
-        catch (Exception ex)
-        {
-            MongoDbClientInstrumentationEventSource.Log.MongoDbDiagnosticListenerSubscribeError(ex);
-        }
-
-        return null;
-    }
-
-    private void OnCommandStarted(CommandStartedEvent @event)
+    internal void OnCommandStarted(CommandStartedEvent @event)
     {
         if (!ActivitySource.HasListeners())
             return;
@@ -126,7 +75,8 @@ internal class MongoDbClientDiagnosticListener : IDisposable
         var collectionName = GetCollectionName(@event);
         var requestId = @event.RequestId;
 
-        if (_options.Filter != null && !_options.Filter(commandName, databaseName, collectionName))
+        var options = _optionsAccessor();
+        if (options.Filter != null && !options.Filter(commandName, databaseName, collectionName))
             return;
 
         var spanName = $"{commandName} {collectionName}";
@@ -137,7 +87,7 @@ internal class MongoDbClientDiagnosticListener : IDisposable
 
         var emitNew = DatabaseSemanticConventionHelper.ShouldEmitNewAttributes();
         var emitOld = DatabaseSemanticConventionHelper.ShouldEmitOldAttributes();
-        var host = @event.ConnectionId?.ServerId?.EndPoint?.ToString();
+        var (host, port) = EndPointHelper.Split(@event.ConnectionId?.ServerId?.EndPoint);
 
         if (emitNew)
         {
@@ -148,13 +98,12 @@ internal class MongoDbClientDiagnosticListener : IDisposable
 
             if (!string.IsNullOrEmpty(host))
             {
-                var hostParts = host!.Split(':');
-                activity.SetTag(SemanticConventions.AttributeServerAddress, hostParts[0]);
-                if (hostParts.Length > 1 && int.TryParse(hostParts[1], out var port))
-                    activity.SetTag(SemanticConventions.AttributeServerPort, port);
+                activity.SetTag(SemanticConventions.AttributeServerAddress, host);
+                if (port != null)
+                    activity.SetTag(SemanticConventions.AttributeServerPort, port.Value);
             }
 
-            if (@event.Command != null && _options.CaptureCommandText)
+            if (@event.Command != null && options.CaptureCommandText)
             {
                 activity.SetTag(SemanticConventions.AttributeDbQueryText, @event.Command.ToString());
                 activity.SetTag(SemanticConventions.AttributeDbQuerySummary, $"{commandName} {collectionName}");
@@ -167,35 +116,38 @@ internal class MongoDbClientDiagnosticListener : IDisposable
             activity.SetTag(SemanticConventions.AttributeDbName, databaseName);
             activity.SetTag(SemanticConventions.AttributeDbOperation, commandName);
             activity.SetTag(SemanticConventions.AttributeDbMongoDbCollection, collectionName);
-            if (!string.IsNullOrEmpty(host))
-                activity.SetTag(SemanticConventions.AttributeNetPeerName, host);
+            var legacyHost = @event.ConnectionId?.ServerId?.EndPoint?.ToString();
+            if (!string.IsNullOrEmpty(legacyHost))
+                activity.SetTag(SemanticConventions.AttributeNetPeerName, legacyHost);
         }
 
         activity.SetTag("mongodb.request_id", requestId);
 
-        _options.EnrichActivity?.Invoke(activity, commandName, databaseName, collectionName);
-        _options.EnrichWithCommand?.Invoke(activity, commandName, @event);
+        options.EnrichActivity?.Invoke(activity, commandName, databaseName, collectionName);
+        options.EnrichWithCommand?.Invoke(activity, commandName, @event);
 
-        _activeActivities.TryAdd(requestId, activity);
+        _activeActivities.TryAdd(requestId, (activity, options));
     }
 
-    private void OnCommandSucceeded(CommandSucceededEvent @event)
+    internal void OnCommandSucceeded(CommandSucceededEvent @event)
     {
-        if (_activeActivities.TryRemove(@event.RequestId, out var activity))
+        if (_activeActivities.TryRemove(@event.RequestId, out var operation))
         {
+            var activity = operation.Activity;
             activity.SetStatus(ActivityStatusCode.Ok);
             activity.SetTag("mongodb.request_duration_ms", @event.Duration.TotalMilliseconds);
-            _options.EnrichWithCommand?.Invoke(activity, "CommandSucceeded", @event);
+            operation.Options.EnrichWithCommand?.Invoke(activity, "CommandSucceeded", @event);
             activity.Stop();
 
             OnCommandSucceededMetrics?.Invoke(@event, @event.Duration.TotalSeconds);
         }
     }
 
-    private void OnCommandFailed(CommandFailedEvent @event)
+    internal void OnCommandFailed(CommandFailedEvent @event)
     {
-        if (_activeActivities.TryRemove(@event.RequestId, out var activity))
+        if (_activeActivities.TryRemove(@event.RequestId, out var operation))
         {
+            var activity = operation.Activity;
             activity.SetStatus(ActivityStatusCode.Error, @event.Failure?.Message);
             activity.SetTag("mongodb.request_duration_ms", @event.Duration.TotalMilliseconds);
 
@@ -207,7 +159,8 @@ internal class MongoDbClientDiagnosticListener : IDisposable
                 activity.SetTag(SemanticConventions.AttributeErrorType, @event.Failure?.GetType()?.FullName ?? "_OTHER");
             }
 
-            if (_options.RecordException && @event.Failure != null)
+            var options = operation.Options;
+            if (options.RecordException && @event.Failure != null)
             {
                 if (emitOld)
                 {
@@ -220,7 +173,7 @@ internal class MongoDbClientDiagnosticListener : IDisposable
                 activity.RecordException(@event.Failure);
             }
 
-            _options.EnrichWithCommand?.Invoke(activity, "CommandFailed", @event);
+            options.EnrichWithCommand?.Invoke(activity, "CommandFailed", @event);
             activity.Stop();
 
             OnCommandFailedMetrics?.Invoke(@event, @event.Duration.TotalSeconds);
@@ -257,13 +210,11 @@ internal class MongoDbClientDiagnosticListener : IDisposable
     {
         foreach (var kvp in _activeActivities)
         {
-            kvp.Value.SetStatus(ActivityStatusCode.Error, "Instrumentation disposed before activity completion");
-            kvp.Value.Stop();
+            kvp.Value.Activity.SetStatus(ActivityStatusCode.Error, "Instrumentation disposed before activity completion");
+            kvp.Value.Activity.Stop();
         }
 
         _activeActivities.Clear();
-        _globalHandle?.Dispose();
-        _eventSubscriber = null;
     }
 
     private sealed class Capturer : IEventSubscriber
@@ -291,16 +242,6 @@ internal class MongoDbClientDiagnosticListener : IDisposable
 
             handler = null!;
             return false;
-        }
-    }
-
-    private sealed class GlobalSubscriptionHandle : IDisposable
-    {
-        private int _disposed;
-
-        public void Dispose()
-        {
-            Interlocked.Exchange(ref _disposed, 1);
         }
     }
 }

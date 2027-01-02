@@ -11,8 +11,13 @@ using Xunit;
 
 namespace OpenTelemetry.Instrumentation.MongoDbClient.Tests
 {
+    [Collection(MongoDbCollection.Name)]
     public class MongoDbCommandIntegrationTests
     {
+        private readonly MongoDbFixture mongo;
+
+        public MongoDbCommandIntegrationTests(MongoDbFixture mongo) => this.mongo = mongo;
+
         [MongoDbFact]
         public void RealCommands_CreateAndStopActivities_AndRecordDurations()
         {
@@ -43,7 +48,7 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.Tests
             meterListener.Start();
             using var meterProvider = Sdk.CreateMeterProviderBuilder().AddMongoDbClientInstrumentation().Build();
 
-            var settings = MongoClientSettings.FromConnectionString(Environment.GetEnvironmentVariable("MONGODB_TEST_CONNECTION_STRING"));
+            var settings = MongoClientSettings.FromConnectionString(mongo.ConnectionString);
             settings.ServerSelectionTimeout = TimeSpan.FromSeconds(10);
             settings.ClusterConfigurator = builder =>
             {
@@ -104,17 +109,6 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.Tests
             finally
             {
                 client.DropDatabase(databaseName);
-            }
-        }
-
-        private sealed class MongoDbFactAttribute : FactAttribute
-        {
-            public MongoDbFactAttribute()
-            {
-                if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("MONGODB_TEST_CONNECTION_STRING")))
-                {
-                    Skip = "Set MONGODB_TEST_CONNECTION_STRING to run MongoDB integration tests.";
-                }
             }
         }
     }
