@@ -1,6 +1,5 @@
 using System;
 using MongoDB.Driver;
-using OpenTelemetry.Instrumentation.MongoDbClient.Implementation;
 using OpenTelemetry.Trace;
 using Xunit;
 

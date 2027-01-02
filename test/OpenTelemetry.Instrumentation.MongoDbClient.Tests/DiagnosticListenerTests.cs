@@ -4,7 +4,6 @@ using System.Linq;
 using System.Net;
 using Moq;
 using MongoDB.Bson;
-using MongoDB.Driver.Core.Events;
 using OpenTelemetry.Instrumentation.MongoDbClient.Implementation;
 using Xunit;
 
