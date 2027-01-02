@@ -1,5 +1,7 @@
 # OpenTelemetry.Instrumentation.MongoDbClient
 
+[![codecov](https://codecov.io/gh/DevComputaria/OpenTelemetry.Instrumentation.MongoDbClient/branch/main/graph/badge.svg)](https://codecov.io/gh/DevComputaria/OpenTelemetry.Instrumentation.MongoDbClient)
+
 This project provides auto-instrumentation for the MongoDB client using OpenTelemetry. It allows developers to easily integrate tracing capabilities into their applications that use MongoDB, enabling better observability and monitoring.
 
 ## Features
