@@ -99,8 +99,24 @@ jobs:
         dotnet "$coyote" rewrite "$output/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests.dll"
         dotnet "$coyote" rewrite "$output/OpenTelemetry.Instrumentation.MongoDbClient.dll"
         dotnet "$coyote" rewrite "$output/MongoDbClientSample.dll"
-    - name: Run concurrency tests
-      run: dotnet test test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests -c Release --no-build --no-restore
+    - name: Run concurrency tests with AltCover
+      run: >
+        dotnet test test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests
+        -c Release --no-build --no-restore
+        /p:AltCover=true
+        '/p:AltCoverAssemblyExcludeFilter=^(?!OpenTelemetry[.]Instrumentation[.]MongoDbClient$)'
+    - name: Verify and summarize Coyote coverage
+      shell: bash
+      run: |
+        set -o pipefail
+        python3 test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests/verify_coverage.py \
+          test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests/coverage.xml | tee -a "$GITHUB_STEP_SUMMARY"
+    - name: Upload Coyote coverage
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: altcover-coyote-net8.0
+        path: test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests/coverage.xml
+        if-no-files-found: error
 
   validate-packages:
     needs: detect-changes

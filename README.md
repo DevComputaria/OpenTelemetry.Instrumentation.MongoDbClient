@@ -252,10 +252,16 @@ coyote="${NUGET_PACKAGES:-$HOME/.nuget/packages}/microsoft.coyote.cli/1.8.0/tool
 dotnet "$coyote" rewrite "$output/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests.dll"
 dotnet "$coyote" rewrite "$output/OpenTelemetry.Instrumentation.MongoDbClient.dll"
 dotnet "$coyote" rewrite "$output/MongoDbClientSample.dll"
-dotnet test test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests -c Release --no-build --no-restore
+dotnet test test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests -c Release --no-build --no-restore \
+  /p:AltCover=true '/p:AltCoverAssemblyExcludeFilter=^(?!OpenTelemetry[.]Instrumentation[.]MongoDbClient$)'
+python3 test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests/verify_coverage.py \
+  test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests/coverage.xml
 ```
 
 The rewritten assemblies are only in the concurrency test output; normal builds and AltCover use unmodified binaries.
+CI publishes this experimental Coyote-specific OpenCover report separately as the
+`altcover-coyote-net8.0` artifact and shows its summary in the Coyote job. The percentages measure
+code executed by the concurrency tests, not the proportion of possible thread schedules explored.
 
 ### Mutation testing
 
