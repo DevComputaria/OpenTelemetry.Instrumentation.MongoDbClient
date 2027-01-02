@@ -271,6 +271,22 @@ CI publishes this experimental Coyote-specific OpenCover report separately as th
 `altcover-coyote-net8.0` artifact and shows its summary in the Coyote job. The percentages measure
 code executed by the concurrency tests, not the proportion of possible thread schedules explored.
 
+### Fuzz testing
+
+The SharpFuzz harness exercises synthetic MongoDB command start, success, and failure events.
+It checks span counts, metric counts, valid duration domains, and filter metadata. The harness does not
+connect to a MongoDB server.
+
+Replay the corpus locally:
+
+```bash
+dotnet run --project test/OpenTelemetry.Instrumentation.MongoDbClient.Fuzzing -c Release -- \
+  test/OpenTelemetry.Instrumentation.MongoDbClient.Fuzzing/corpus/success
+```
+
+CI runs a short libFuzzer smoke test and uploads crashes, if any, as the
+`sharpfuzz-mongodb-events` artifact.
+
 ### Mutation testing
 
 [Stryker.NET](https://stryker-mutator.io/docs/stryker-net/introduction/) is pinned in the local tool manifest. It is run on demand, not in CI:
