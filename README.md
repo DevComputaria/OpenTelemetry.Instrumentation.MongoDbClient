@@ -207,7 +207,9 @@ To reproduce the coverage run locally:
 dotnet test test/OpenTelemetry.Instrumentation.MongoDbClient.Tests --configuration Release /p:AltCover=true '/p:AltCoverAssemblyExcludeFilter=^(?!OpenTelemetry[.]Instrumentation[.]MongoDbClient$)'
 ```
 
-AltCover reports statement and branch coverage; these metrics do not establish MC/DC. No coverage threshold is enforced: the current tests produce 0% source statement and branch coverage, so meaningful tests and a suitable baseline are needed before introducing a gate.
+The integration test sends real commands to MongoDB and checks driver events, spans, and duration metrics for successful and failed operations. To run it locally, start MongoDB and set `MONGODB_TEST_CONNECTION_STRING` to its connection string before running the tests. Without this variable, the integration test is reported as skipped. CI runs it against MongoDB on Linux; the Windows job runs the tests without MongoDB.
+
+AltCover reports statement and branch coverage; these metrics do not establish MC/DC. No coverage threshold is currently enforced.
 
 ### Contributing
 
