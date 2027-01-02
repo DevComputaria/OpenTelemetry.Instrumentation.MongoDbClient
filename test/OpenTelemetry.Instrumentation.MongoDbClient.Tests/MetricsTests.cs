@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.Metrics;
+using MongoDB.Bson;
 using OpenTelemetry.Instrumentation.MongoDbClient.Implementation;
 using OpenTelemetry.Metrics;
 using Xunit;
@@ -77,6 +79,92 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.Tests
 
             Assert.True(configured);
             Assert.Single(telemetry.Measurements);
+        }
+
+        [Fact]
+        public void MeterProvider_RecordsSuccessAndFailureWithoutTracing()
+        {
+            var measurements = new List<double>();
+            using var meterListener = new MeterListener();
+            meterListener.InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Meter.Name == "OpenTelemetry.Instrumentation.MongoDbClient")
+                    listener.EnableMeasurementEvents(instrument);
+            };
+            meterListener.SetMeasurementEventCallback<double>((_, value, _, _) => measurements.Add(value));
+            meterListener.Start();
+            using var provider = Sdk.CreateMeterProviderBuilder().AddMongoDbClientInstrumentation().Build();
+            using var listener = new MongoDbClientDiagnosticListener(new());
+
+            listener.OnCommandStarted(DriverEvents.Started(requestId: 1));
+            listener.OnCommandStarted(DriverEvents.Started(requestId: 2));
+            listener.OnCommandFailed(DriverEvents.Failed(new TimeoutException(), requestId: 2, milliseconds: 250));
+            listener.OnCommandSucceeded(DriverEvents.Succeeded(requestId: 1, milliseconds: 1500));
+            listener.OnCommandSucceeded(DriverEvents.Succeeded(requestId: 1));
+
+            Assert.Equal(new[] { 0.25, 1.5 }, measurements);
+        }
+
+        [Fact]
+        public void MetricsFilter_UsesCommandMetadataEvenWhenTracingIsFiltered()
+        {
+            using var telemetry = new TelemetryScope();
+            var calls = new List<(string Command, string Database, string Collection)>();
+            using var provider = Sdk.CreateMeterProviderBuilder()
+                .AddMongoDbClientInstrumentation(options => options.Filter = (command, database, collection) =>
+                {
+                    calls.Add((command, database, collection));
+                    return database == "allowed" && collection == "items";
+                })
+                .Build();
+            using var listener = new MongoDbClientDiagnosticListener(new() { Filter = (_, _, _) => false });
+
+            listener.OnCommandStarted(DriverEvents.Started(database: "allowed", requestId: 1));
+            listener.OnCommandStarted(DriverEvents.Started(database: "blocked", requestId: 2));
+            listener.OnCommandStarted(DriverEvents.Started(database: "allowed", requestId: 3));
+            listener.OnCommandStarted(DriverEvents.Started(command: new BsonDocument("find", "private"), database: "allowed", requestId: 4));
+            listener.OnCommandSucceeded(DriverEvents.Succeeded(requestId: 1));
+            listener.OnCommandSucceeded(DriverEvents.Succeeded(requestId: 2));
+            listener.OnCommandFailed(DriverEvents.Failed(new TimeoutException(), requestId: 3));
+            listener.OnCommandFailed(DriverEvents.Failed(new TimeoutException(), requestId: 4));
+
+            Assert.Equal(
+                new[] { ("find", "allowed", "items"), ("find", "blocked", "items"), ("find", "allowed", "items"), ("find", "allowed", "private") },
+                calls);
+            Assert.Equal(2, telemetry.Measurements.Count);
+            Assert.Empty(telemetry.Activities);
+        }
+
+        [Fact]
+        public void MetricsFilter_DoesNotFilterTracing()
+        {
+            using var telemetry = new TelemetryScope();
+            using var provider = Sdk.CreateMeterProviderBuilder()
+                .AddMongoDbClientInstrumentation(options => options.Filter = (_, _, _) => false)
+                .Build();
+            using var listener = new MongoDbClientDiagnosticListener(new());
+
+            listener.OnCommandStarted(DriverEvents.Started());
+            listener.OnCommandSucceeded(DriverEvents.Succeeded());
+
+            Assert.Empty(telemetry.Measurements);
+            Assert.Single(telemetry.Activities);
+        }
+
+        [Fact]
+        public void MetricsFilterException_DoesNotInterruptTracing()
+        {
+            using var telemetry = new TelemetryScope();
+            using var provider = Sdk.CreateMeterProviderBuilder()
+                .AddMongoDbClientInstrumentation(options => options.Filter = (_, _, _) => throw new InvalidOperationException("filter failed"))
+                .Build();
+            using var listener = new MongoDbClientDiagnosticListener(new());
+
+            listener.OnCommandStarted(DriverEvents.Started());
+            listener.OnCommandSucceeded(DriverEvents.Succeeded());
+
+            Assert.Empty(telemetry.Measurements);
+            Assert.Single(telemetry.Activities);
         }
 
         [Fact]

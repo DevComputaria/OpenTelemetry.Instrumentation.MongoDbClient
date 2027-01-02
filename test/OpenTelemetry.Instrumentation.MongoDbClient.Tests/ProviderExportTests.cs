@@ -42,5 +42,43 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.Tests
 
             exporter.Verify(e => e.Export(in It.Ref<Batch<Metric>>.IsAny), Times.Once);
         }
+
+        [Fact]
+        public void MeterProvider_ExportsMeasurementsWithoutTracing()
+        {
+            var exporter = new HistogramExporter();
+            using var provider = Sdk.CreateMeterProviderBuilder()
+                .AddMongoDbClientInstrumentation()
+                .AddReader(new BaseExportingMetricReader(exporter))
+                .Build();
+            using var listener = new MongoDbClientDiagnosticListener(new());
+
+            listener.OnCommandStarted(DriverEvents.Started(requestId: 1));
+            listener.OnCommandSucceeded(DriverEvents.Succeeded(requestId: 1));
+            listener.OnCommandStarted(DriverEvents.Started(requestId: 2));
+            listener.OnCommandFailed(DriverEvents.Failed(new System.TimeoutException(), requestId: 2));
+            Assert.True(provider.ForceFlush());
+
+            Assert.Equal(2, exporter.Count);
+        }
+
+        private sealed class HistogramExporter : BaseExporter<Metric>
+        {
+            public long Count { get; private set; }
+
+            public override ExportResult Export(in Batch<Metric> batch)
+            {
+                foreach (var metric in batch)
+                {
+                    if (metric.Name != "db.client.operation.duration")
+                        continue;
+
+                    foreach (ref readonly var point in metric.GetMetricPoints())
+                        Count += point.GetHistogramCount();
+                }
+
+                return ExportResult.Success;
+            }
+        }
     }
 }

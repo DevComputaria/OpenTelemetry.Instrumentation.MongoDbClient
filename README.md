@@ -72,9 +72,17 @@ using OpenTelemetry;
 using OpenTelemetry.Metrics;
 
 var meterProvider = Sdk.CreateMeterProviderBuilder()
-    .AddMongoDbClientInstrumentation()
+    .AddMongoDbClientInstrumentation(options =>
+    {
+        options.Filter = (command, database, collection) => collection != "sensitive_data";
+    })
     .Build();
 ```
+
+Configure each MongoDB client as shown above, even when using metrics without tracing. Command
+durations are recorded for successful and failed operations independently of tracing and sampling.
+The metrics filter is independent of the tracing filter and receives the command, database, and
+collection names.
 
 #### Advanced Configuration Options
 

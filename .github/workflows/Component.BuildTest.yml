@@ -101,7 +101,9 @@ jobs:
           'ConfigureClientSettings_AppliesProviderOptions',
           'ConfiguredClient_ExportsCommandSpansWithoutManualTracing',
           'RealEvents_HonorFilterEnrichmentAndExceptionRecording',
-          'RealCommands_CreateAndStopActivities_AndRecordDurations'
+          'RealCommands_CreateAndStopActivities_AndRecordDurations',
+          'RealCommands_RecordFilteredMetricsWithoutTracing',
+          'RealCommands_RecordFilteredMetricsWithUnsampledTracing'
         )
         foreach ($name in $requiredTests) {
           $matches = @($results | Where-Object { $_.testName.EndsWith(".$name") })

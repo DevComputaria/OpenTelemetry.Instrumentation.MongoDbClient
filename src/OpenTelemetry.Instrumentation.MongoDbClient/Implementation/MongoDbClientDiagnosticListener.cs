@@ -12,11 +12,12 @@ internal class MongoDbClientDiagnosticListener : IDisposable
 {
     private readonly Func<MongoDbClientTraceInstrumentationOptions> _optionsAccessor;
     private readonly ConcurrentDictionary<int, (Activity Activity, MongoDbClientTraceInstrumentationOptions Options)> _activeActivities = new();
+    private readonly ConcurrentDictionary<int, (string Database, string Collection)> _activeMetricCommands = new();
     private static readonly ActivitySource ActivitySource = new("OpenTelemetry.Instrumentation.MongoDbClient");
     private const string MongoDbSystemName = "mongodb";
 
-    internal static Action<CommandSucceededEvent, double>? OnCommandSucceededMetrics;
-    internal static Action<CommandFailedEvent, double>? OnCommandFailedMetrics;
+    internal static event Action<CommandSucceededEvent, string, string>? OnCommandSucceededMetrics;
+    internal static event Action<CommandFailedEvent, string, string>? OnCommandFailedMetrics;
 
     public MongoDbClientDiagnosticListener(MongoDbClientTraceInstrumentationOptions options)
     {
@@ -67,13 +68,20 @@ internal class MongoDbClientDiagnosticListener : IDisposable
 
     internal void OnCommandStarted(CommandStartedEvent @event)
     {
-        if (!ActivitySource.HasListeners())
+        var metricsEnabled = OnCommandSucceededMetrics != null || OnCommandFailedMetrics != null;
+        if (!metricsEnabled && !ActivitySource.HasListeners())
             return;
 
         var commandName = @event.CommandName;
         var databaseName = @event.DatabaseNamespace?.DatabaseName ?? "unknown";
         var collectionName = GetCollectionName(@event);
         var requestId = @event.RequestId;
+
+        if (metricsEnabled)
+            _activeMetricCommands.TryAdd(requestId, (databaseName, collectionName));
+
+        if (!ActivitySource.HasListeners())
+            return;
 
         var options = _optionsAccessor();
         if (options.Filter != null && !options.Filter(commandName, databaseName, collectionName))
@@ -131,6 +139,9 @@ internal class MongoDbClientDiagnosticListener : IDisposable
 
     internal void OnCommandSucceeded(CommandSucceededEvent @event)
     {
+        if (_activeMetricCommands.TryRemove(@event.RequestId, out var metricCommand))
+            OnCommandSucceededMetrics?.Invoke(@event, metricCommand.Database, metricCommand.Collection);
+
         if (_activeActivities.TryRemove(@event.RequestId, out var operation))
         {
             var activity = operation.Activity;
@@ -138,13 +149,14 @@ internal class MongoDbClientDiagnosticListener : IDisposable
             activity.SetTag("mongodb.request_duration_ms", @event.Duration.TotalMilliseconds);
             operation.Options.EnrichWithCommand?.Invoke(activity, "CommandSucceeded", @event);
             activity.Stop();
-
-            OnCommandSucceededMetrics?.Invoke(@event, @event.Duration.TotalSeconds);
         }
     }
 
     internal void OnCommandFailed(CommandFailedEvent @event)
     {
+        if (_activeMetricCommands.TryRemove(@event.RequestId, out var metricCommand))
+            OnCommandFailedMetrics?.Invoke(@event, metricCommand.Database, metricCommand.Collection);
+
         if (_activeActivities.TryRemove(@event.RequestId, out var operation))
         {
             var activity = operation.Activity;
@@ -175,8 +187,6 @@ internal class MongoDbClientDiagnosticListener : IDisposable
 
             options.EnrichWithCommand?.Invoke(activity, "CommandFailed", @event);
             activity.Stop();
-
-            OnCommandFailedMetrics?.Invoke(@event, @event.Duration.TotalSeconds);
         }
     }
 
@@ -215,6 +225,7 @@ internal class MongoDbClientDiagnosticListener : IDisposable
         }
 
         _activeActivities.Clear();
+        _activeMetricCommands.Clear();
     }
 
     private sealed class Capturer : IEventSubscriber
