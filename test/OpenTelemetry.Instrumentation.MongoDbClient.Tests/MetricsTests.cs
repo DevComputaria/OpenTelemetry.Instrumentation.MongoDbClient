@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using OpenTelemetry.Instrumentation.MongoDbClient.Implementation;
 using OpenTelemetry.Metrics;
 using Xunit;
