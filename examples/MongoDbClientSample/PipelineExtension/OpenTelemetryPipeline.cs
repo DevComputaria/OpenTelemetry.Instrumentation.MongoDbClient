@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OpenTelemetry;
@@ -17,7 +18,7 @@ public sealed class OpenTelemetryPipeline : IDisposable
     public ILoggerFactory? LoggerFactory { get; private set; }
     public ActivitySource ActivitySource { get; }
 
-    private bool disposed;
+    private int disposed;
 
     internal OpenTelemetryPipeline(OpenTelemetryPipelineBuilder builder)
     {
@@ -138,8 +139,7 @@ public sealed class OpenTelemetryPipeline : IDisposable
 
     public void Dispose()
     {
-        if (disposed) return;
-        disposed = true;
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
 
         try { TracerProvider?.Dispose(); } catch { }
         try { MeterProvider?.Dispose(); } catch { }

@@ -23,8 +23,7 @@ namespace OpenTelemetry.Trace
             builder.AddInstrumentation(sp =>
             {
                 var options = sp.GetRequiredService<IOptionsMonitor<MongoDbClientTraceInstrumentationOptions>>().CurrentValue;
-                MongoDbClientInstrumentation.TracingOptions = options;
-                return MongoDbClientInstrumentation.AddTracingHandle();
+                return MongoDbClientInstrumentation.AddTracingHandle(options);
             });
 
             builder.AddSource("OpenTelemetry.Instrumentation.MongoDbClient");

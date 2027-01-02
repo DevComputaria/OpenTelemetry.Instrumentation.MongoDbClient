@@ -5,6 +5,7 @@
   <ItemGroup>
     <PackageVersion Include="altcover" Version="9.1.2" />
     <PackageVersion Include="FsCheck.Xunit" Version="2.16.6" />
+    <PackageVersion Include="Microsoft.Coyote.Test" Version="1.8.0" />
     <PackageVersion Include="MongoDB.Driver.Core" Version="2.19.0" />
     <PackageVersion Include="MongoDB.Driver" Version="2.20.0" />
     <PackageVersion Include="OpenTelemetry" Version="1.7.0" />

@@ -200,6 +200,16 @@ meterProvider.Dispose();
 
 Use the configured MongoDB client as usual; spans are created for its database operations.
 
+When an application owns a provider and may dispose it concurrently, route all disposal through a
+single owner. For example, an owner with a `TracerProvider? provider` field can use:
+
+```csharp
+System.Threading.Interlocked.Exchange(ref provider, null)?.Dispose();
+```
+
+Do not also dispose the same provider through other references. Providers managed by dependency
+injection should be disposed by the container.
+
 ### Compatibility
 
 This instrumentation package has been tested with the following MongoDB driver versions:
@@ -224,7 +234,28 @@ dotnet test test/OpenTelemetry.Instrumentation.MongoDbClient.Tests --configurati
 
 Tests use xUnit, Moq and FsCheck (property-based tests). The integration tests send real commands to MongoDB and check driver events, spans, and duration metrics for successful and failed operations. [Testcontainers](https://dotnet.testcontainers.org/) starts MongoDB automatically when Docker with Linux containers is available; set `MONGODB_TEST_CONNECTION_STRING` to use an existing server instead. With neither, these tests are reported as skipped, except in Linux CI, where they fail. The Windows CI job skips them.
 
+Linux CI requires Docker and verifies that all four MongoDB integration tests passed. Windows still runs the remaining tests; hosted Windows runners do not provide Linux containers.
+
 AltCover reports statement and branch coverage; these metrics do not establish MC/DC. No coverage threshold is currently enforced.
+
+### Concurrency testing
+
+The separate Coyote project explores 1,000 schedules per test, including command completion,
+concurrent disposal and provider lifecycle. It must rewrite the test, library and sample assemblies before
+running, using the .NET 8 Coyote host:
+
+```shell
+dotnet tool restore --tool-manifest dotnet-tools.json
+dotnet build test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests -c Release
+output=test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests/bin/Release/net8.0
+coyote="${NUGET_PACKAGES:-$HOME/.nuget/packages}/microsoft.coyote.cli/1.8.0/tools/net8.0/any/coyote.dll"
+dotnet "$coyote" rewrite "$output/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests.dll"
+dotnet "$coyote" rewrite "$output/OpenTelemetry.Instrumentation.MongoDbClient.dll"
+dotnet "$coyote" rewrite "$output/MongoDbClientSample.dll"
+dotnet test test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests -c Release --no-build --no-restore
+```
+
+The rewritten assemblies are only in the concurrency test output; normal builds and AltCover use unmodified binaries.
 
 ### Mutation testing
 
