@@ -24,6 +24,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="OpenTelemetry.Instrumentation.MongoDbClient.Tests" />
     <InternalsVisibleTo Include="OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests" />
+    <InternalsVisibleTo Include="OpenTelemetry.Instrumentation.MongoDbClient.Fuzzing" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">

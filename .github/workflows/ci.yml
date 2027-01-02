@@ -118,6 +118,65 @@ jobs:
         path: test/OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests/coverage.xml
         if-no-files-found: error
 
+  fuzz:
+    name: SharpFuzz MongoDB events
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Setup .NET
+      uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      with:
+        dotnet-version: |
+          8.0.x
+          10.0.x
+    - name: Restore fuzz tools
+      run: dotnet tool restore --tool-manifest dotnet-tools.json
+    - name: Publish fuzz harness
+      run: dotnet publish test/OpenTelemetry.Instrumentation.MongoDbClient.Fuzzing -c Release -o fuzz-publish
+    - name: Instrument fuzz targets
+      shell: bash
+      run: |
+        set -euo pipefail
+        for assembly in fuzz-publish/*.dll; do
+          name="$(basename "$assembly")"
+          case "$name" in
+            System.*|SharpFuzz*.dll|OpenTelemetry.Instrumentation.MongoDbClient.Fuzzing.dll)
+              continue
+              ;;
+          esac
+          dotnet tool run sharpfuzz -- "$assembly"
+        done
+    - name: Download libFuzzer
+      shell: bash
+      run: |
+        curl -fsSL \
+          https://github.com/Metalnem/libfuzzer-dotnet/releases/download/v2025.05.02.0904/libfuzzer-dotnet-ubuntu \
+          -o libfuzzer-dotnet
+        chmod +x libfuzzer-dotnet
+        echo 'c2c2a90d94c409a4af339a0d4f244e0442c5a5d249be0f1252ba07871f285958  libfuzzer-dotnet' | sha256sum -c -
+    - name: Run fuzz smoke test
+      shell: bash
+      run: |
+        mkdir -p fuzz-artifacts
+        ./libfuzzer-dotnet \
+          -runs=10000 \
+          -timeout=10 \
+          -artifact_prefix=fuzz-artifacts/ \
+          --target_path="$(command -v dotnet)" \
+          --target_arg="$(pwd)/fuzz-publish/OpenTelemetry.Instrumentation.MongoDbClient.Fuzzing.dll" \
+          test/OpenTelemetry.Instrumentation.MongoDbClient.Fuzzing/corpus
+    - name: Upload fuzz artifacts
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: sharpfuzz-mongodb-events
+        path: fuzz-artifacts/
+        if-no-files-found: ignore
+
   validate-packages:
     needs: detect-changes
     if: |
