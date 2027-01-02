@@ -141,6 +141,47 @@ namespace OpenTelemetry.Instrumentation.MongoDbClient.ConcurrencyTests
         }
 
         [Fact]
+        public void ConcurrentProviderCreationAndDisposal_PreservesNewProvider()
+        {
+            RunCoyote(async () =>
+            {
+                var existing = Sdk.CreateTracerProviderBuilder().AddMongoDbClientInstrumentation().Build();
+                var create = Task.Run(() => Sdk.CreateTracerProviderBuilder()
+                    .AddMongoDbClientInstrumentation(options => options.RecordException = true)
+                    .Build());
+                var dispose = Task.Run(existing.Dispose);
+
+                await Task.WhenAll(create, dispose);
+                using var created = await create;
+                var instance = MongoDbClientInstrumentation.GetInstance();
+                using var other = Sdk.CreateTracerProviderBuilder().AddMongoDbClientInstrumentation().Build();
+                created.Dispose();
+
+                Specification.Assert(
+                    ReferenceEquals(instance, MongoDbClientInstrumentation.GetInstance()),
+                    "Disposing a newly created provider must not release another active provider.");
+            });
+        }
+
+        [Fact]
+        public void ConcurrentHandleAcquisitionAndRelease_PreservesLiveOptions()
+        {
+            RunCoyote(async () =>
+            {
+                var initial = MongoDbClientInstrumentation.AddTracingHandle();
+                var options = new MongoDbClientTraceInstrumentationOptions { RecordException = true };
+                var acquire = Task.Run(() => MongoDbClientInstrumentation.AddTracingHandle(options));
+                var release = Task.Run(initial.Dispose);
+
+                await Task.WhenAll(acquire, release);
+                using var active = await acquire;
+                Specification.Assert(
+                    ReferenceEquals(options, MongoDbClientInstrumentation.TracingOptions),
+                    "Releasing the old handle must not reset options belonging to a live handle.");
+            });
+        }
+
+        [Fact]
         public void ConcurrentPipelineDisposal_DisposesProviderOnce()
         {
             Assert.True(RewritingEngine.IsAssemblyRewritten(typeof(OpenTelemetryPipeline).Assembly), "Rewrite the sample assembly with Coyote before running.");
